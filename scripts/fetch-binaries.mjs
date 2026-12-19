@@ -45,7 +45,9 @@ const HUGO_URLS = {
 // - Riedl's "latest release" redirect, not a pinned build: his build folders
 //   are not kept forever. The version check below guards against a bad one.
 // - BtbN's *release* build, not master: master reports "ffmpeg version N-…",
-//   which carries no major version to check.
+//   which carries no major version to check. Its file names carry the
+//   version and change with each ffmpeg release (n9.0 went 404 in Dec 2026),
+//   so the newest one is looked up first, with known names as fallbacks.
 const riedl = (arch, bin) => `https://ffmpeg.martin-riedl.de/redirect/latest/macos/${arch}/release/${bin}.zip`
 const FFMPEG_URLS = {
   'darwin-arm64': [
@@ -56,7 +58,27 @@ const FFMPEG_URLS = {
     [riedl('amd64', 'ffmpeg'), 'https://www.osxexperts.net/ffmpeg80intel.zip'],
     [riedl('amd64', 'ffprobe'), 'https://www.osxexperts.net/ffprobe80intel.zip'],
   ],
-  'win32-x64': [['https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-win64-gpl-9.0.zip']],
+  'win32-x64': [[btbnNewest, btbn('9.1'), btbn('8.1')]],
+}
+
+function btbn(version) {
+  return `https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n${version}-latest-win64-gpl-${version}.zip`
+}
+
+/** The newest numbered win64 GPL build in BtbN's "latest" release. */
+async function btbnNewest() {
+  const headers = { accept: 'application/vnd.github+json' }
+  // Unauthenticated calls are limited to 60 an hour per address; CI passes its token.
+  if (process.env.GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`
+  const res = await fetch('https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest', { headers })
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText} looking up BtbN's builds`)
+  const versions = ((await res.json()).assets ?? [])
+    .map((a) => /^ffmpeg-n(\d+)\.(\d+)-latest-win64-gpl-\1\.\2\.zip$/.exec(a.name))
+    .filter(Boolean)
+    .map((m) => [Number(m[1]), Number(m[2])])
+    .sort((a, b) => b[0] - a[0] || b[1] - a[1])
+  if (!versions.length) throw new Error('no numbered win64 GPL build in BtbN\'s latest release')
+  return btbn(versions[0].join('.'))
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -83,9 +105,11 @@ async function fetchOne(url, attempts = 3) {
 /** The first mirror that works. */
 async function download(urls, dest) {
   const errors = []
-  for (const url of [urls].flat()) {
-    console.log(`  ↓ ${url}`)
+  for (const mirror of [urls].flat()) {
     try {
+      // A mirror is a URL, or a function that looks one up.
+      const url = typeof mirror === 'function' ? await mirror() : mirror
+      console.log(`  ↓ ${url}`)
       await writeFile(dest, await fetchOne(url))
       return
     } catch (e) {

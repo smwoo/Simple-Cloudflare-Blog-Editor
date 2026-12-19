@@ -19,6 +19,8 @@ jobs:
       - run: npm run typecheck
       # The ffmpeg/Hugo tests need the real binaries, not whatever is on PATH.
       - run: node scripts/fetch-binaries.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       # Media tests that need the reference library skip automatically; the
       # serializer and site tests always run.
       - run: npm test
@@ -47,6 +49,8 @@ jobs:
       - run: npm ci
       - name: Fetch bundled binaries
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: for a in ${{ matrix.arches }}; do node scripts/fetch-binaries.mjs --platform ${{ matrix.platform }} --arch $a; done
       - name: Smoke test the renderer
         if: matrix.os == 'macos-latest'
