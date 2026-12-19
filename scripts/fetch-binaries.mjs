@@ -37,26 +37,63 @@ const HUGO_URLS = {
   'win32-x64': `https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_extended_${HUGO_VERSION}_windows-amd64.zip`,
 }
 
-// Static builds from osxexperts.net (macOS) and BtbN (Windows).
-// evermeet.cx is 410 Gone as of Oct 2026. BtbN's *release* build, not master:
-// master reports "ffmpeg version N-…", which carries no major version to check.
+// Static builds: Martin Riedl's (macOS) and BtbN's (Windows). Each archive
+// lists mirrors in order; the first that answers wins.
+// - evermeet.cx is 410 Gone as of Oct 2026.
+// - osxexperts.net stopped resolving in Dec 2026 (no A record), which broke
+//   CI; kept as a fallback in case it returns.
+// - Riedl's "latest release" redirect, not a pinned build: his build folders
+//   are not kept forever. The version check below guards against a bad one.
+// - BtbN's *release* build, not master: master reports "ffmpeg version N-…",
+//   which carries no major version to check.
+const riedl = (arch, bin) => `https://ffmpeg.martin-riedl.de/redirect/latest/macos/${arch}/release/${bin}.zip`
 const FFMPEG_URLS = {
   'darwin-arm64': [
-    'https://www.osxexperts.net/ffmpeg9arm.zip',
-    'https://www.osxexperts.net/ffprobe9arm.zip',
+    [riedl('arm64', 'ffmpeg'), 'https://www.osxexperts.net/ffmpeg9arm.zip'],
+    [riedl('arm64', 'ffprobe'), 'https://www.osxexperts.net/ffprobe9arm.zip'],
   ],
   'darwin-x64': [
-    'https://www.osxexperts.net/ffmpeg80intel.zip',
-    'https://www.osxexperts.net/ffprobe80intel.zip',
+    [riedl('amd64', 'ffmpeg'), 'https://www.osxexperts.net/ffmpeg80intel.zip'],
+    [riedl('amd64', 'ffprobe'), 'https://www.osxexperts.net/ffprobe80intel.zip'],
   ],
-  'win32-x64': ['https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-win64-gpl-9.0.zip'],
+  'win32-x64': [['https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-win64-gpl-9.0.zip']],
 }
 
-async function download(url, dest) {
-  console.log(`  ↓ ${url}`)
-  const res = await fetch(url, { redirect: 'follow' })
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`)
-  await writeFile(dest, Buffer.from(await res.arrayBuffer()))
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/** One URL, retried on network errors and 5xx: CI runners drop connections. */
+async function fetchOne(url, attempts = 3) {
+  for (let i = 1; ; i++) {
+    let problem
+    try {
+      const res = await fetch(url, { redirect: 'follow' })
+      if (res.ok) return Buffer.from(await res.arrayBuffer())
+      problem = `${res.status} ${res.statusText}`
+      if (res.status < 500) throw new Error(problem)
+    } catch (e) {
+      if (e.message === problem) throw e
+      problem = e.cause?.code ?? e.cause?.message ?? e.message
+    }
+    if (i >= attempts) throw new Error(problem)
+    console.log(`    ${problem}, retrying`)
+    await sleep(2000 * i)
+  }
+}
+
+/** The first mirror that works. */
+async function download(urls, dest) {
+  const errors = []
+  for (const url of [urls].flat()) {
+    console.log(`  ↓ ${url}`)
+    try {
+      await writeFile(dest, await fetchOne(url))
+      return
+    } catch (e) {
+      errors.push(e.message)
+      console.log(`    failed: ${e.message}`)
+    }
+  }
+  throw new Error(errors.join('; '))
 }
 
 // bsdtar reads .zip and .tar.gz alike, and ships with both macOS and Windows.
@@ -112,9 +149,9 @@ async function main() {
   if (!(await hoist(tmp, 'hugo'))) throw new Error('hugo binary not found in archive')
 
   console.log(`\nffmpeg (>= ${MIN_FFMPEG_MAJOR}) for ${key}`)
-  for (const url of FFMPEG_URLS[key]) {
+  for (const mirrors of FFMPEG_URLS[key]) {
     const dest = path.join(tmp, `ff-${Math.random().toString(36).slice(2)}.zip`)
-    await download(url, dest)
+    await download(mirrors, dest)
     extract(dest, tmp)
   }
   if (!(await hoist(tmp, 'ffmpeg'))) throw new Error('ffmpeg binary not found in archive')
