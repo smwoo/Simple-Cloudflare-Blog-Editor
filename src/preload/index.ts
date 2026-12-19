@@ -68,6 +68,7 @@ const api = {
   saveNewsletterSender: (s: { fromEmail: string; fromName?: string; resendKey?: string }) =>
     invoke<any>('newsletter:saveSender', s),
   sendTestEmail: (to: string) => invoke<any>('newsletter:test', to),
+  saveCommentAlerts: (a: { enabled: boolean; ownerEmail: string }) => invoke<any>('newsletter:saveAlerts', a),
   setSubscribeOpen: (open: boolean) => invoke<any>('newsletter:setOpen', open),
   listSubscribers: () => invoke<any>('newsletter:subscribers'),
   addSubscriber: (email: string) => invoke<any>('newsletter:add', email),

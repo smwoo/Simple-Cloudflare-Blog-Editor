@@ -18,7 +18,8 @@ import {
 } from '../../cloudflare/newsletter.js'
 import { sendMailing } from '../send.js'
 import { MailError, renderEmail, resendMailError, ResendMailer, type Mailer, type OutgoingEmail } from '../mail.js'
-import { readSender, writeSender } from '../settings.js'
+import { readSender, writeSender, readCommentAlerts, writeCommentAlerts } from '../settings.js'
+import { workerMail, pushWorkerMail } from '../worker-mail.js'
 
 let d1: FakeD1
 
@@ -229,5 +230,38 @@ describe('sending settings', () => {
     expect(await readSender(d1)).toEqual({ fromEmail: 'news@al.com', resendKey: 're_1' })
     await writeSender(d1, { fromEmail: 'news@al.com', resendKey: 're_2' })
     expect((await readSender(d1))?.resendKey).toBe('re_2')
+  })
+})
+
+describe('comment emails', () => {
+  it('keeps the owner\'s choice and address', async () => {
+    expect(await readCommentAlerts(d1)).toBeNull()
+    await writeCommentAlerts(d1, { enabled: true, ownerEmail: ' me@al.com ' })
+    expect(await readCommentAlerts(d1)).toEqual({ enabled: true, ownerEmail: 'me@al.com' })
+    await writeCommentAlerts(d1, { enabled: false, ownerEmail: 'me@al.com' })
+    expect(await readCommentAlerts(d1)).toEqual({ enabled: false, ownerEmail: 'me@al.com' })
+  })
+
+  it('gives the Worker the key, the From line and the owner, or nothing without a key', () => {
+    const sender = { fromEmail: 'news@al.com', fromName: 'Al "the" blog', resendKey: 're_1' }
+    expect(workerMail(sender, { enabled: true, ownerEmail: 'me@al.com' }, "Al's")).toEqual({
+      key: 're_1',
+      from: '"Al the blog" <news@al.com>',
+      blogTitle: "Al's",
+      owner: 'me@al.com',
+      ownerAlerts: true,
+    })
+    expect(workerMail(sender, null, 'Al')!.ownerAlerts).toBe(false)
+    expect(workerMail(sender, { enabled: true, ownerEmail: '' }, 'Al')!.ownerAlerts).toBe(false)
+    expect(workerMail(null, { enabled: true, ownerEmail: 'me@al.com' }, 'Al')).toBeNull()
+  })
+
+  it('writes it as the Worker\'s MAIL secret', async () => {
+    const calls: [string, any][] = []
+    const cf = { request: async (path: string, init: any) => calls.push([path, JSON.parse(init.body)]) } as any
+    await pushWorkerMail(cf, 'acc', 'al-blog', null)
+    expect(calls).toEqual([
+      ['/accounts/acc/workers/scripts/al-blog/secrets', { name: 'MAIL', type: 'secret_text', text: '{}' }],
+    ])
   })
 })

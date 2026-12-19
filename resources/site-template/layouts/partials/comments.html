@@ -3,6 +3,8 @@
   The section stays hidden until the list loads, so the app's preview and a
   blog without the comments database show nothing rather than a broken form.
   Comment text is only ever set as textContent, never as HTML.
+  The reply-email box shows only when the Worker can send them. The address
+  goes to the Worker and is never shown on the page.
 */ -}}
 <section class="comments" id="comments" data-post="{{ .File.ContentBaseName }}" hidden>
   <h2>Comments</h2>
@@ -14,6 +16,8 @@
   <form class="comment-form">
     <input name="name" placeholder="Your name" maxlength="60" required autocomplete="name">
     <textarea name="body" placeholder="Your comment" maxlength="2000" rows="4" required></textarea>
+    <label class="notify" hidden><input type="checkbox" name="notify"> Email me when someone replies</label>
+    <input name="email" type="email" placeholder="Your email (never shown)" maxlength="254" autocomplete="email" hidden>
     <input name="website" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true">
     <div class="row"><button type="submit">Post</button><span class="err" role="alert"></span></div>
   </form>
@@ -23,14 +27,15 @@
   var box=document.getElementById('comments');
   if(!box)return;
   var post=box.getAttribute('data-post'),threads=box.querySelector('.threads'),none=box.querySelector('.none');
-  var tpl=document.getElementById('comment-form');
+  var tpl=document.getElementById('comment-form'),replyEmails=false;
 
   function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
   function when(ms){return new Date(ms).toLocaleDateString(undefined,{day:'numeric',month:'long',year:'numeric'})}
-  function savedName(){try{return localStorage.getItem('comment-name')||''}catch(e){return ''}}
+  function saved(k){try{return localStorage.getItem(k)||''}catch(e){return ''}}
+  function savedName(){return saved('comment-name')}
 
   function commentEl(c){
-    var d=el('div','comment');
+    var d=el('div','comment');d.id='comment-'+c.id;
     var meta=el('div','meta');meta.appendChild(el('strong',null,c.name));meta.appendChild(el('span',null,' · '+when(c.at)));
     d.appendChild(meta);d.appendChild(el('p',null,c.body));
     return d;
@@ -55,15 +60,22 @@
 
   function form(parent,done){
     var f=tpl.content.firstElementChild.cloneNode(true),err=f.querySelector('.err'),go=f.querySelector('button');
+    var notify=f.elements.notify,email=f.elements.email;
     f.elements.name.value=savedName();
+    if(replyEmails){
+      f.querySelector('.notify').hidden=false;
+      email.value=saved('comment-email');
+      notify.addEventListener('change',function(){email.hidden=!notify.checked;email.required=notify.checked;if(notify.checked&&!email.value)email.focus()});
+    }
     f.addEventListener('submit',function(e){
       e.preventDefault();err.textContent='';go.disabled=true;
-      var name=f.elements.name.value;
-      try{localStorage.setItem('comment-name',name.trim())}catch(x){}
+      var name=f.elements.name.value,watch=replyEmails&&notify.checked;
+      try{localStorage.setItem('comment-name',name.trim());if(watch)localStorage.setItem('comment-email',email.value.trim())}catch(x){}
       fetch('/api/comments',{method:'POST',headers:{'content-type':'application/json'},
-        body:JSON.stringify({post:post,parent:parent,name:name,body:f.elements.body.value,website:f.elements.website.value})})
+        body:JSON.stringify({post:post,parent:parent,name:name,body:f.elements.body.value,website:f.elements.website.value,
+          notify:watch||undefined,email:watch?email.value:(replyEmails&&saved('comment-email'))||undefined})})
         .then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||'');return j})})
-        .then(function(j){f.elements.body.value='';if(j.comment)done(j.comment)})
+        .then(function(j){f.elements.body.value='';notify.checked=false;email.hidden=true;email.required=false;if(j.comment)done(j.comment)})
         .catch(function(x){err.textContent=x.message||'Your comment could not be posted. Please try again.'})
         .then(function(){go.disabled=false});
     });
@@ -73,7 +85,7 @@
   fetch('/api/comments?post='+encodeURIComponent(post))
     .then(function(r){if(!r.ok)throw 0;return r.json()})
     .then(function(j){
-      var tops={},list=j.comments||[];
+      var tops={},list=j.comments||[];replyEmails=!!j.replyEmails;
       list.forEach(function(c){
         if(c.parent==null){var t=threadEl(c);tops[c.id]=t;threads.appendChild(t)}
         else if(tops[c.parent])tops[c.parent].querySelector('.replies').appendChild(commentEl(c));
@@ -81,6 +93,9 @@
       none.hidden=list.length>0;
       box.appendChild(form(null,addThread));
       box.hidden=false;
+      // A link from a reply email: show that comment.
+      var target=/^#comment-\d+$/.test(location.hash)&&document.getElementById(location.hash.slice(1));
+      if(target){target.classList.add('linked');target.scrollIntoView({block:'center'})}
     })
     .catch(function(){});
 })();

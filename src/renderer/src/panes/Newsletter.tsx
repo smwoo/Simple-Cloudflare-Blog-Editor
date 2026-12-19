@@ -10,6 +10,15 @@ interface Mailing {
   total: number
 }
 
+interface Notification {
+  id: number
+  kind: 'owner' | 'reply'
+  recipient: string
+  status: 'sent' | 'failed' | 'skipped'
+  error: string | null
+  at: number
+}
+
 interface Subscriber {
   id: number
   email: string
@@ -41,6 +50,11 @@ export function Newsletter({ onClose }: { onClose: () => void }) {
   const [senderMsg, setSenderMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [testTo, setTestTo] = useState('')
 
+  const [alertsOn, setAlertsOn] = useState(false)
+  const [ownerEmail, setOwnerEmail] = useState('')
+  const [alertsBusy, setAlertsBusy] = useState(false)
+  const [alertsMsg, setAlertsMsg] = useState<{ ok: boolean; text: string } | null>(null)
+
   const [openBusy, setOpenBusy] = useState(false)
   const [openMsg, setOpenMsg] = useState<string | null>(null)
 
@@ -65,6 +79,8 @@ export function Newsletter({ onClose }: { onClose: () => void }) {
     } else if (s.customDomain) {
       setFromEmail(`newsletter@${s.customDomain.replace(/^www\./, '')}`)
     }
+    setAlertsOn(!!s.alerts?.enabled)
+    setOwnerEmail(s.alerts?.ownerEmail ?? '')
     const list = await window.api.listSubscribers()
     if (list.ok) setSubscribers(list.subscribers)
   }
@@ -90,7 +106,11 @@ export function Newsletter({ onClose }: { onClose: () => void }) {
       ...(resendKey.trim() ? { resendKey: resendKey.trim() } : {}),
     })
     setSenderBusy(false)
-    setSenderMsg(res.ok ? { ok: true, text: 'Saved. Send yourself a test to check it works.' } : { ok: false, text: res.message })
+    setSenderMsg(
+      res.ok
+        ? { ok: !res.warning, text: res.warning ?? 'Saved. Send yourself a test to check it works.' }
+        : { ok: false, text: res.message },
+    )
     if (res.ok) {
       setResendKey('')
       await refresh()
@@ -107,6 +127,20 @@ export function Newsletter({ onClose }: { onClose: () => void }) {
         ? { ok: true, text: `Sent to ${testTo.trim()}. It can take a minute; check spam if it does not arrive.` }
         : { ok: false, text: res.message },
     )
+  }
+
+  const saveAlerts = async (enabled: boolean) => {
+    setAlertsBusy(true)
+    setAlertsMsg(null)
+    const res = await window.api.saveCommentAlerts({ enabled, ownerEmail })
+    setAlertsBusy(false)
+    if (res.ok) setAlertsOn(enabled)
+    setAlertsMsg(
+      res.ok
+        ? { ok: true, text: enabled ? `Saved. Each new comment is emailed to ${ownerEmail.trim()}.` : 'Saved.' }
+        : { ok: false, text: res.message },
+    )
+    await refresh()
   }
 
   const toggleOpen = async (open: boolean) => {
@@ -262,6 +296,58 @@ export function Newsletter({ onClose }: { onClose: () => void }) {
                 </div>
               )}
               {senderMsg && <p className={`hint ${senderMsg.ok ? '' : 'err'}`}>{senderMsg.text}</p>}
+            </div>
+
+            {/* ------------- comment emails ------------- */}
+            <div className="card">
+              <strong style={{ fontSize: 13 }}>Comment emails</strong>
+              <p className="hint">
+                {ready
+                  ? 'People who comment can ask for an email when someone replies to them. You can also get an email for every new comment. These come out of the same 100 a day as the newsletter.'
+                  : 'Set up sending with Resend above first. Then people who comment can ask for an email when someone replies, and you can get one for every new comment.'}
+              </p>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={alertsOn}
+                  disabled={!ready || alertsBusy || (!alertsOn && !ownerEmail.trim())}
+                  onChange={(e) => saveAlerts(e.target.checked)}
+                />
+                <span>
+                  <strong style={{ fontSize: 13 }}>Email me when someone comments</strong>
+                </span>
+              </label>
+              <div className="row-split" style={{ marginTop: 10 }}>
+                <input
+                  value={ownerEmail}
+                  onChange={(e) => setOwnerEmail(e.target.value)}
+                  placeholder="Your own email address"
+                  disabled={!ready}
+                  spellCheck={false}
+                />
+                {alertsOn && ownerEmail.trim() !== (status.alerts?.ownerEmail ?? '') && (
+                  <button style={{ flex: '0 0 90px' }} onClick={() => saveAlerts(true)} disabled={alertsBusy}>
+                    Save
+                  </button>
+                )}
+              </div>
+              {alertsBusy && <span className="spinner" style={{ marginTop: 8 }} />}
+              {alertsMsg && <p className={`hint ${alertsMsg.ok ? '' : 'err'}`}>{alertsMsg.text}</p>}
+              {status.notifications?.length > 0 && (
+                <div style={{ marginTop: 10 }}>
+                  <span className="hint" style={{ margin: 0 }}>Recent</span>
+                  {(status.notifications as Notification[]).map((n) => (
+                    <div className="perm" key={n.id} title={n.error ?? undefined}>
+                      <span style={{ flex: 1, overflowWrap: 'anywhere' }}>
+                        {n.kind === 'owner' ? 'New comment, to you' : `Reply, to ${n.recipient}`}
+                      </span>
+                      <span className={`hint ${n.status === 'sent' ? '' : 'err'}`} style={{ margin: 0 }}>
+                        {when(n.at)} · {n.status === 'sent' ? 'sent' : n.status === 'skipped' ? 'skipped' : 'not sent'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* ------------- the box under posts ------------- */}

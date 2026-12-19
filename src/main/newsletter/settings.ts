@@ -1,5 +1,6 @@
 /**
- * How the newsletter is sent: the sending address and the Resend key.
+ * How the newsletter is sent: the sending address and the Resend key. Also
+ * whether the owner gets an email for each new comment, and where.
  *
  * Kept in the shared database beside the storage keys, so every computer
  * sends the same way without the owner setting it up twice, and the Worker,
@@ -15,6 +16,12 @@ CREATE TABLE IF NOT EXISTS newsletter_sender (
   from_email TEXT NOT NULL,
   from_name TEXT,
   resend_key TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS comment_alerts (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  owner_email TEXT NOT NULL,
+  enabled INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
 `
@@ -65,4 +72,29 @@ export async function writeSender(
     [s.fromEmail.trim(), s.fromName?.trim() || null, s.resendKey?.trim() || null],
   )
   return changes > 0
+}
+
+export interface CommentAlerts {
+  /** Email the owner about every new comment. */
+  enabled: boolean
+  ownerEmail: string
+}
+
+export async function readCommentAlerts(d1: D1): Promise<CommentAlerts | null> {
+  await ensure(d1)
+  const { rows } = await d1.query<{ owner_email: string; enabled: number }>(
+    `SELECT owner_email, enabled FROM comment_alerts WHERE id = 1`,
+  )
+  const r = rows[0]
+  return r ? { enabled: r.enabled === 1, ownerEmail: r.owner_email } : null
+}
+
+export async function writeCommentAlerts(d1: D1, a: CommentAlerts): Promise<void> {
+  await ensure(d1)
+  await d1.query(
+    `INSERT INTO comment_alerts (id, owner_email, enabled, updated_at) VALUES (1, ?, ?, ${NOW_MS})
+     ON CONFLICT(id) DO UPDATE SET
+       owner_email = excluded.owner_email, enabled = excluded.enabled, updated_at = excluded.updated_at`,
+    [a.ownerEmail.trim(), a.enabled ? 1 : 0],
+  )
 }

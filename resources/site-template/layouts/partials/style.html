@@ -54,6 +54,10 @@ figcaption,.caption{color:var(--muted);font-size:.87rem;text-align:center;margin
 .comment-form{display:flex;flex-direction:column;gap:8px;margin:10px 0 0}
 .comment-form input,.comment-form textarea{font:inherit;font-size:1rem;padding:9px 12px;border-radius:var(--radius);border:1px solid var(--line);background:var(--bg);color:var(--fg);width:100%}
 .comment-form input[name=name]{max-width:18rem}
+.comment-form .notify{font-family:ui-sans-serif,system-ui,sans-serif;font-size:.9rem;color:var(--muted);display:flex;gap:6px;align-items:center}
+.comment-form .notify[hidden],.comment-form input[hidden]{display:none}
+.comment-form input[name=email]{max-width:22rem}
+.comment.linked{outline:2px solid var(--accent);outline-offset:6px;border-radius:2px}
 .comment-form .hp{position:absolute;left:-9999px;width:1px;height:1px}
 .comment-form .row{display:flex;gap:12px;align-items:center}
 .comment-form button[type=submit]{padding:8px 16px;background:var(--accent);border:1px solid var(--accent);color:#fff}

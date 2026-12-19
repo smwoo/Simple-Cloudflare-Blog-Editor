@@ -137,6 +137,12 @@ export function renderEmail(c: Content, to: string, unsubscribeUrl: string): Out
 
 // ---------------------------------------------------------------- Resend
 
+/** `"Alice's blog" <newsletter@alice.com>`, or the bare address without a name. */
+export function fromHeader(sender: Sender): string {
+  const name = sender.fromName?.replace(/["\\<>\r\n]/g, '').trim()
+  return name ? `"${name}" <${sender.fromEmail}>` : sender.fromEmail
+}
+
 type FetchFn = (url: string, init: RequestInit) => Promise<Response>
 
 export class ResendMailer implements Mailer {
@@ -151,8 +157,7 @@ export class ResendMailer implements Mailer {
   ) {}
 
   private get from() {
-    const name = this.sender.fromName?.replace(/["\\<>\r\n]/g, '').trim()
-    return name ? `"${name}" <${this.sender.fromEmail}>` : this.sender.fromEmail
+    return fromHeader(this.sender)
   }
 
   async send(batch: OutgoingEmail[], idempotencyKey: string): Promise<void> {

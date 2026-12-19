@@ -38,6 +38,17 @@ const COMPATIBILITY_DATE = '2026-07-26'
  * the token from the email's link: opening the link only asks, since mail
  * scanners open links, and the button (or a mail app's one-click unsubscribe,
  * RFC 8058) is the POST that removes the address.
+ *
+ * Comment emails are the one thing the Worker sends itself, because a comment
+ * can come while the app is closed. The app puts the Resend key, the sending
+ * address and the owner's choices in the `MAIL` secret (see
+ * newsletter/worker-mail.ts); without it, or with no key in it, nothing is
+ * sent and commenters are not offered reply emails. Each new comment can email
+ * the owner, and each reply emails the people who asked to hear about replies
+ * in that thread, except its own author. Sending runs after the answer
+ * (`waitUntil`), so a slow or failing Resend never holds up or loses a
+ * comment, and every attempt is written to `notifications`. Watchers stop
+ * with `/api/unwatch`, which asks before it removes, as unsubscribing does.
  */
 export const WORKER_SOURCE = `const MAX_NAME = 60
 const MAX_BODY = 2000
@@ -47,6 +58,8 @@ const SLUG = /^[a-z0-9][a-z0-9-]{0,119}$/
 const MAX_EMAIL = 254
 const EMAIL = /^[^\\s@<>"]+@[^\\s@<>"]+\\.[^\\s@<>"]+$/
 const TOKEN = /^[0-9a-f]{32}$/
+const REPLY_EMAILS_PER_HOUR = 20
+const EXCERPT = 400
 
 function json(data, status) {
   return new Response(JSON.stringify(data), {
@@ -61,7 +74,7 @@ async function ipHash(req) {
   return [...new Uint8Array(digest)].slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-async function comments(req, env, url) {
+async function comments(req, env, url, ctx) {
   if (!env.COMMENTS) return json({ error: 'Comments are not available.' }, 503)
   const db = env.COMMENTS
 
@@ -72,7 +85,7 @@ async function comments(req, env, url) {
       .prepare('SELECT id, parent_id AS parent, name, body, created_at AS at FROM comments WHERE post = ? ORDER BY id')
       .bind(post)
       .all()
-    return json({ comments: results })
+    return json({ comments: results, replyEmails: !!mailConfig(env) })
   }
 
   if (req.method !== 'POST') return json({ error: 'Method not allowed.' }, 405)
@@ -100,6 +113,12 @@ async function comments(req, env, url) {
   if (!body) return json({ error: 'Please write a comment.' }, 400)
   if (name.length > MAX_NAME) return json({ error: 'Please use a shorter name.' }, 400)
   if (body.length > MAX_BODY) return json({ error: 'Please keep comments under ' + MAX_BODY + ' characters.' }, 400)
+  // The address is kept only when reply emails are asked for. Without that it
+  // is just who wrote this, so they are not emailed about their own reply.
+  const watch = input.notify === true && !!mailConfig(env)
+  const email = typeof input.email === 'string' ? input.email.trim() : ''
+  const valid = !!email && email.length <= MAX_EMAIL && EMAIL.test(email)
+  if (watch && !valid) return json({ error: 'Please check your email address.' }, 400)
 
   // Only published posts take comments: drafts have no page.
   const page = await env.ASSETS.fetch(new Request(new URL('/posts/' + post + '/', url), { method: 'GET' }))
@@ -131,7 +150,198 @@ async function comments(req, env, url) {
     )
     .bind(post, parent, name, body, hash, now)
     .first()
+
+  const thread = parent == null ? row.id : parent
+  if (watch) {
+    await db
+      .prepare('INSERT OR IGNORE INTO reply_watchers (thread_id, email, token, created_at) VALUES (?, ?, ?, ?)')
+      .bind(thread, email, newToken(), now)
+      .run()
+  }
+  const job = notify(env, url.origin, { post, thread, comment: row, author: valid ? email : '', html: await page.text() }).catch(
+    () => {},
+  )
+  if (ctx && ctx.waitUntil) ctx.waitUntil(job)
   return json({ comment: row }, 201)
+}
+
+// ---------------------------------------------------------------- comment emails
+
+/** The app's sending settings, or null when comment emails are off. */
+function mailConfig(env) {
+  try {
+    const c = JSON.parse(env.MAIL || 'null')
+    return c && typeof c.key === 'string' && c.key && typeof c.from === 'string' && c.from ? c : null
+  } catch (e) {
+    return null
+  }
+}
+
+function esc(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+function unesc(s) {
+  return s
+    .replace(/&#(\\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)))
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+}
+
+/** The post's title, from the page's "Post · Blog" title. */
+function postTitle(html, slug, blogTitle) {
+  const m = /<title>([^<]*)<\\/title>/i.exec(html || '')
+  if (!m) return slug
+  let t = unesc(m[1]).trim()
+  if (blogTitle && t.endsWith(' · ' + blogTitle)) t = t.slice(0, -(' · ' + blogTitle).length)
+  else if (t.lastIndexOf(' · ') > 0) t = t.slice(0, t.lastIndexOf(' · '))
+  return t || slug
+}
+
+function excerpt(text) {
+  return text.length > EXCERPT ? text.slice(0, EXCERPT).trimEnd() + '…' : text
+}
+
+/**
+ * One email in the newsletter's look (see newsletter/mail.ts): inline styles,
+ * one table, no images.
+ */
+function alertEmail(cfg, m) {
+  const font = 'font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif'
+  const quote = m.quote
+    .split(/\\n/)
+    .map((l) => esc(l))
+    .join('<br>')
+  const html =
+    '<!doctype html><html><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1"></head>' +
+    '<body style="margin:0;padding:0;background:#f6f6f4">' +
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f6f6f4">' +
+    '<tr><td align="center" style="padding:32px 16px">' +
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" ' +
+    'style="max-width:560px;background:#ffffff;border-radius:10px">' +
+    '<tr><td style="padding:28px 32px;' + font + ';color:#1f2328;font-size:16px;line-height:1.55">' +
+    '<p style="margin:0 0 18px;font-size:13px;color:#6b7280">' + esc(cfg.blogTitle || '') + '</p>' +
+    '<h1 style="margin:0 0 16px;font-size:20px;line-height:1.3">' + esc(m.heading) + '</h1>' +
+    '<p style="margin:0 0 14px;padding:12px 16px;border-left:3px solid #d1d5db;background:#f9fafb">' +
+    quote + '</p>' +
+    '<p style="margin:22px 0 4px"><a href="' + esc(m.link) + '" ' +
+    'style="display:inline-block;padding:10px 20px;background:#2563eb;color:#ffffff;' +
+    'text-decoration:none;border-radius:8px">' + esc(m.linkLabel) + '</a></p>' +
+    '</td></tr></table>' +
+    '<p style="' + font + ';font-size:12px;color:#6b7280;max-width:560px;margin:16px auto 0">' +
+    esc(m.footer) +
+    (m.stopUrl ? ' <a href="' + esc(m.stopUrl) + '" style="color:#6b7280">Stop these emails</a>' : '') +
+    '</p></td></tr></table></body></html>'
+  const text =
+    m.heading + '\\n\\n' + m.quote + '\\n\\n' + m.linkLabel + ': ' + m.link +
+    '\\n\\n--\\n' + m.footer + (m.stopUrl ? '\\nStop these emails: ' + m.stopUrl : '') + '\\n'
+  const email = { from: cfg.from, to: [m.to], subject: m.subject, html, text }
+  if (m.stopUrl) {
+    email.headers = { 'List-Unsubscribe': '<' + m.stopUrl + '>', 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' }
+  }
+  return email
+}
+
+/**
+ * Email the owner about a new comment, and the thread's watchers about a reply.
+ * Never throws: whatever happens is written to notifications.
+ */
+async function notify(env, origin, c) {
+  const cfg = mailConfig(env)
+  if (!cfg) return
+  const db = env.COMMENTS
+  const now = Date.now()
+  const comment = c.comment
+  const isReply = comment.parent != null
+  const title = postTitle(c.html, c.post, cfg.blogTitle)
+  const link = origin + '/posts/' + c.post + '/#comment-' + comment.id
+  const same = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase()
+  const owner = cfg.ownerAlerts && cfg.owner && !same(cfg.owner, c.author) ? cfg.owner : null
+
+  const out = []
+  if (owner) {
+    out.push({
+      kind: 'owner',
+      to: owner,
+      email: alertEmail(cfg, {
+        to: owner,
+        subject: (isReply ? 'New reply on "' : 'New comment on "') + title + '"',
+        heading: comment.name + (isReply ? ' replied on "' : ' commented on "') + title + '"',
+        quote: excerpt(comment.body),
+        link,
+        linkLabel: isReply ? 'See the reply' : 'See the comment',
+        footer: 'You get this because you turned on comment emails in Blog Editor.',
+      }),
+    })
+  }
+
+  const skipped = []
+  if (isReply) {
+    const { results } = await db
+      .prepare('SELECT email, token FROM reply_watchers WHERE thread_id = ? ORDER BY id')
+      .bind(c.thread)
+      .all()
+    // The author does not need their own reply, and the owner already has one.
+    const watchers = results.filter((w) => !same(w.email, c.author) && !same(w.email, owner))
+    const recent = await db
+      .prepare("SELECT COUNT(*) AS n FROM notifications WHERE kind = 'reply' AND thread_id = ? AND status = 'sent' AND created_at > ?")
+      .bind(c.thread, now - 60 * 60 * 1000)
+      .first()
+    const room = Math.max(0, REPLY_EMAILS_PER_HOUR - ((recent && recent.n) || 0))
+    for (const w of watchers.slice(room)) skipped.push(w.email)
+    for (const w of watchers.slice(0, room)) {
+      out.push({
+        kind: 'reply',
+        to: w.email,
+        email: alertEmail(cfg, {
+          to: w.email,
+          subject: comment.name + ' replied on "' + title + '"',
+          heading: comment.name + ' replied to a conversation you are in on "' + title + '"',
+          quote: excerpt(comment.body),
+          link,
+          linkLabel: 'See the reply',
+          footer: 'You get this because you asked for an email when someone replies to your comment.',
+          stopUrl: origin + '/api/unwatch?t=' + w.token,
+        }),
+      })
+    }
+  }
+
+  let status = 'sent'
+  let error = null
+  if (out.length) {
+    try {
+      const res = await fetch('https://api.resend.com/emails/batch', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + cfg.key,
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'comment-' + origin + '-' + comment.id,
+        },
+        body: JSON.stringify(out.map((o) => o.email)),
+      })
+      if (!res.ok) {
+        const b = await res.json().catch(() => ({}))
+        status = 'failed'
+        error = (res.status + ' ' + (b.name || '') + ' ' + (b.message || '')).trim()
+      }
+    } catch (e) {
+      status = 'failed'
+      error = String(e)
+    }
+  }
+
+  const log = db.prepare(
+    'INSERT INTO notifications (kind, comment_id, thread_id, recipient, status, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  )
+  for (const o of out) await log.bind(o.kind, comment.id, c.thread, o.to, status, error, now).run()
+  for (const to of skipped) {
+    await log.bind('reply', comment.id, c.thread, to, 'skipped', 'Too many reply emails in this conversation this hour.', now).run()
+  }
 }
 
 function newToken() {
@@ -221,10 +431,31 @@ async function unsubscribe(req, env, url) {
   )
 }
 
+async function unwatch(req, env, url) {
+  const token = url.searchParams.get('t') || ''
+  if (!env.COMMENTS || !TOKEN.test(token)) {
+    return page('That link does not work', '<p>Try the link in a newer email.</p>', 400)
+  }
+  const db = env.COMMENTS
+  if (req.method === 'POST') {
+    await db.prepare('DELETE FROM reply_watchers WHERE token = ?').bind(token).run()
+    return page('No more reply emails', '<p>You will not get any more emails about replies in this conversation.</p>')
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD') return page('Method not allowed', '', 405)
+  const row = await db.prepare('SELECT id FROM reply_watchers WHERE token = ?').bind(token).first()
+  if (!row) return page('No more reply emails', '<p>You are not getting emails about this conversation any more.</p>')
+  return page(
+    'Stop reply emails?',
+    '<p>You will stop getting an email when someone replies in this conversation.</p>' +
+      '<form method="post"><button type="submit">Stop these emails</button></form>',
+  )
+}
+
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const url = new URL(req.url)
-    if (url.pathname === '/api/comments') return comments(req, env, url)
+    if (url.pathname === '/api/comments') return comments(req, env, url, ctx)
+    if (url.pathname === '/api/unwatch') return unwatch(req, env, url)
     if (url.pathname === '/api/subscribe') return subscribe(req, env)
     if (url.pathname === '/api/unsubscribe') return unsubscribe(req, env, url)
     if (!url.pathname.startsWith('/media/')) return env.ASSETS.fetch(req)
@@ -384,6 +615,8 @@ export async function deploySite(
       ...(commentsDb ? [{ type: 'd1', name: 'COMMENTS', id: commentsDb }] : []),
     ],
     observability: { enabled: true },
+    // The MAIL secret (comment emails) is set by the app, not here: keep it.
+    keep_bindings: ['secret_text'],
   }
 
   const form = new FormData()

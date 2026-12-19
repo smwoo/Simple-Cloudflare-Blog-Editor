@@ -89,7 +89,9 @@ When it finishes, your blog is live at an address like
 - **Comments:** visitors can leave a comment under any published post with just
   their name, and reply to a comment to start a conversation under it. To remove
   a comment you do not want, open the post and press **Comments**. Blogs set up
-  before comments existed get them the next time you publish.
+  before comments existed get them the next time you publish. Once newsletter
+  sending is set up, commenters can ask for an email when someone replies, and
+  you can get an email for every new comment (Settings → Newsletter).
 - **Newsletter:** visitors can leave their email address at the end of a post to
   hear about new ones. Emails are sent with a free [Resend](https://resend.com)
   account (up to 100 emails a day). Set it up in **Settings** → **Newsletter**:

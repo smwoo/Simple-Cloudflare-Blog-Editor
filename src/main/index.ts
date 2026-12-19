@@ -19,6 +19,7 @@ import {
   listComments,
   deleteComment,
   deletePostComments,
+  listNotifications,
 } from './cloudflare/comments.js'
 import {
   EMAIL,
@@ -38,7 +39,14 @@ import {
 } from './cloudflare/newsletter.js'
 import { ResendMailer, MailError, renderEmail, type Mailer } from './newsletter/mail.js'
 import { sendMailing, type SendResult } from './newsletter/send.js'
-import { readSender, writeSender, type SenderSettings } from './newsletter/settings.js'
+import {
+  readSender,
+  writeSender,
+  readCommentAlerts,
+  writeCommentAlerts,
+  type SenderSettings,
+} from './newsletter/settings.js'
+import { workerMail, pushWorkerMail } from './newsletter/worker-mail.js'
 import { provision, EXISTING_BLOG, type SetupInput } from './setup.js'
 import {
   publish,
@@ -175,6 +183,23 @@ async function newsletterMailer(): Promise<{ mailer: Mailer; sender: SenderSetti
   const sender = await readSender(shared).catch(() => null)
   if (!sender) return { message: 'Set up sending with Resend first.' }
   return { mailer: new ResendMailer(sender.resendKey, sender), sender }
+}
+
+/**
+ * Copy the sending settings and the owner's comment-email choice to the
+ * Worker, which sends comment emails itself. Returns an error message, or null.
+ */
+async function syncWorkerMail(): Promise<string | null> {
+  const shared = sharedDb()
+  if (!cf || !config || !shared) return 'This blog is not set up yet.'
+  try {
+    const [sender, alerts] = await Promise.all([readSender(shared), readCommentAlerts(shared)])
+    await pushWorkerMail(cf, config.accountId, config.name, workerMail(sender, alerts, config.title))
+    return null
+  } catch (e) {
+    console.error('comment emails: could not update the Worker', e)
+    return 'The blog online could not be updated just now. Publish once to finish.'
+  }
 }
 
 /** Whether the Worker online is new enough to take subscriptions. */
@@ -781,9 +806,13 @@ function registerIpc() {
     if (!cf || !r2 || !config) return { ok: false, message: 'This blog is not set up yet.' }
     const blocked = await readyToDeploy(post)
     if (blocked) return blocked
-    return publish(post, { config, cf, r2, library, queue, siteDir: store.paths().site }, (p) =>
+    const res = await publish(post, { config, cf, r2, library, queue, siteDir: store.paths().site }, (p) =>
       send('publish:progress', p),
     )
+    // Settings saved on another computer, or before this blog's Worker took
+    // comment emails, reach it here.
+    if (res.ok) void syncWorkerMail()
+    return res
   })
 
   /** Set or clear (empty string) the visitor password, then republish so it takes effect. */
@@ -867,12 +896,13 @@ function registerIpc() {
     }
     try {
       const db = await newsletterDb()
-      const sender = await readSender(shared)
-      const [open, subscribers, announced, mailings] = await Promise.all([
+      const [sender, alerts] = await Promise.all([readSender(shared), readCommentAlerts(shared)])
+      const [open, subscribers, announced, mailings, notifications] = await Promise.all([
         isOpen(db),
         countSubscribers(db),
         announcedPosts(db),
         listMailings(db, 10),
+        listNotifications(db, 10).catch(() => []),
       ])
       return {
         ok: true,
@@ -885,6 +915,8 @@ function registerIpc() {
         subscribers,
         announced,
         mailings,
+        alerts: alerts ?? { enabled: false, ownerEmail: '' },
+        notifications,
         sending: sendingId,
         customDomain: config?.customDomain ?? null,
       }
@@ -907,12 +939,30 @@ function registerIpc() {
         if (!(await writeSender(shared, { ...s, fromEmail }))) {
           return { ok: false, message: 'Paste your Resend API key.' }
         }
-        return { ok: true }
+        const warning = await syncWorkerMail()
+        return warning ? { ok: true, warning } : { ok: true }
       } catch (e) {
         return { ok: false, message: 'The settings could not be saved just now.', log: String(e) }
       }
     },
   )
+
+  /** Whether the owner gets an email for every new comment, and at which address. */
+  ipcMain.handle('newsletter:saveAlerts', async (_e, a: { enabled: boolean; ownerEmail: string }) => {
+    const shared = sharedDb()
+    if (!shared) return { ok: false, message: 'This blog is not ready for that yet.' }
+    const ownerEmail = a.ownerEmail.trim()
+    if (a.enabled && (!EMAIL.test(ownerEmail) || ownerEmail.length > MAX_EMAIL)) {
+      return { ok: false, message: 'Enter the address the comment emails should go to.' }
+    }
+    try {
+      await writeCommentAlerts(shared, { enabled: a.enabled, ownerEmail })
+    } catch (e) {
+      return { ok: false, message: 'The settings could not be saved just now.', log: String(e) }
+    }
+    const warning = await syncWorkerMail()
+    return warning ? { ok: false, message: warning } : { ok: true }
+  })
 
   /** One email to the owner, to prove the sending address works before anyone else gets one. */
   ipcMain.handle('newsletter:test', async (_e, to: string) => {

@@ -246,6 +246,37 @@ describe('hugo build', () => {
     expect([...threads[0].querySelectorAll('.replies strong')].map((e) => e.textContent)).toEqual(['Ann', 'Di'])
     expect(threads[0].querySelector('form')).toBeNull()
 
+    // Each comment can be linked to, for the links in comment emails.
+    expect(doc.getElementById('comment-3')!.textContent).toContain('Thanks!')
+    // No reply-email box while the blog cannot send them.
+    expect((section.querySelector('.notify') as any).hidden).toBe(true)
+
+    // With sending set up: ticking the box asks for an address, and sends it.
+    const on = await open((_url, init) =>
+      init?.method === 'POST'
+        ? json({ comment: { id: 5, parent: null, name: 'Ed', body: 'Hi', at } }, 201)
+        : json({ comments: [], replyEmails: true }),
+    )
+    const f = on.doc.querySelector('#comments form') as any
+    const box = f.querySelector('[name=notify]')
+    const email = f.querySelector('[name=email]')
+    expect(f.querySelector('.notify').hidden).toBe(false)
+    expect(email.hidden).toBe(true)
+    box.checked = true
+    box.dispatchEvent(new on.window.Event('change'))
+    expect(email.hidden).toBe(false)
+    expect(email.required).toBe(true)
+    f.querySelector('[name=name]').value = 'Ed'
+    f.querySelector('[name=body]').value = 'Hi'
+    email.value = 'ed@example.com'
+    f.dispatchEvent(new on.window.Event('submit', { cancelable: true }))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(on.sent).toEqual([
+      { post: 'nov-2026', parent: null, name: 'Ed', body: 'Hi', website: '', notify: true, email: 'ed@example.com' },
+    ])
+    expect(on.window.localStorage.getItem('comment-email')).toBe('ed@example.com')
+    expect(box.checked).toBe(false)
+
     // The app's preview, or a blog without the comments database.
     const off = await open(() => new Response('Not found', { status: 404 }))
     expect((off.doc.getElementById('comments') as any).hidden).toBe(true)

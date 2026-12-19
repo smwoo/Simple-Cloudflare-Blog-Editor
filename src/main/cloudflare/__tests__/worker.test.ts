@@ -2,7 +2,7 @@
  * The deployed Worker's comment and newsletter APIs, run for real: the source string is
  * imported as a module and given a D1 binding over an in-memory SQLite.
  */
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest'
 import { createRequire } from 'node:module'
 import { WORKER_SOURCE } from '../deploy.js'
 import { COMMENTS_SCHEMA_SQL } from '../comments.js'
@@ -39,7 +39,7 @@ function d1Binding(db: InstanceType<typeof DatabaseSync>) {
 const PUBLISHED = new Set(['/posts/nov-2026/', '/posts/other/'])
 const BASE = 'https://alice-blog.alice.workers.dev/api/comments'
 
-let worker: { fetch(req: Request, env: any): Promise<Response> }
+let worker: { fetch(req: Request, env: any, ctx?: any): Promise<Response> }
 let env: any
 let sqlite: InstanceType<typeof DatabaseSync>
 
@@ -239,5 +239,187 @@ describe('unsubscribe link', () => {
     expect((await link('<script>')).status).toBe(400)
     expect((await link('0'.repeat(32), { method: 'POST' })).status).toBe(200)
     expect(emails()).toEqual(['bob@example.com'])
+  })
+})
+
+describe('comment emails', () => {
+  const MAIL = { key: 're_test', from: '"Alice\'s blog" <news@alice.com>', blogTitle: "Alice's blog", owner: 'alice@alice.com', ownerAlerts: true }
+  let sent: any[][]
+  let resend: (batch: any[]) => Response
+  let jobs: Promise<unknown>[]
+  const realFetch = globalThis.fetch
+
+  beforeEach(() => {
+    sent = []
+    jobs = []
+    resend = () => new Response(JSON.stringify({ data: [] }), { status: 200 })
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      expect(url).toBe('https://api.resend.com/emails/batch')
+      expect((init.headers as any).Authorization).toBe('Bearer re_test')
+      const batch = JSON.parse(init.body as string)
+      sent.push(batch)
+      return resend(batch)
+    }) as any
+    env.MAIL = JSON.stringify(MAIL)
+    env.ASSETS.fetch = async (req: Request) =>
+      PUBLISHED.has(new URL(req.url).pathname)
+        ? new Response('<html><head><title>November &amp; more · Alice&#39;s blog</title></head></html>')
+        : new Response('', { status: 404 })
+  })
+  afterEach(() => {
+    globalThis.fetch = realFetch
+  })
+
+  /** Posts a comment, then waits for the emails it set off. */
+  const comment = async (body: object, ip = '1.2.3.4') => {
+    const res = await worker.fetch(
+      new Request(BASE, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'cf-connecting-ip': ip },
+        body: JSON.stringify({ post: 'nov-2026', name: 'Bob', body: 'Hello', ...body }),
+      }),
+      env,
+      { waitUntil: (p: Promise<unknown>) => jobs.push(p) },
+    )
+    await Promise.all(jobs)
+    jobs = []
+    return res
+  }
+  const added = async (body: object, ip?: string) => ((await (await comment(body, ip)).json()) as any).comment
+  const to = () => sent.flat().map((e) => e.to[0])
+  const log = () =>
+    sqlite.prepare('SELECT kind, recipient, status FROM notifications ORDER BY id').all().map((r: any) => ({ ...r }))
+  const watchers = () =>
+    sqlite.prepare('SELECT thread_id AS thread, email FROM reply_watchers ORDER BY id').all().map((r: any) => ({ ...r }))
+
+  it('offers reply emails only when the app has set up sending', async () => {
+    const offered = async () => ((await (await worker.fetch(new Request(`${BASE}?post=nov-2026`), env)).json()) as any).replyEmails
+    expect(await offered()).toBe(true)
+    env.MAIL = JSON.stringify({})
+    expect(await offered()).toBe(false)
+    delete env.MAIL
+    expect(await offered()).toBe(false)
+    // Asked for anyway: the comment goes in, the address does not.
+    expect((await comment({ notify: true, email: 'bob@example.com' })).status).toBe(201)
+    expect(watchers()).toEqual([])
+    expect(sent).toEqual([])
+  })
+
+  it('emails the owner about each new comment, with the post title and a link to it', async () => {
+    const c = await added({ body: 'Lovely <b>photos</b>' })
+    expect(to()).toEqual(['alice@alice.com'])
+    const [email] = sent[0]
+    expect(email.from).toBe(MAIL.from)
+    expect(email.subject).toBe('New comment on "November & more"')
+    expect(email.text).toContain('Lovely <b>photos</b>')
+    expect(email.html).toContain('Lovely &lt;b&gt;photos&lt;/b&gt;')
+    expect(email.html).toContain(`/posts/nov-2026/#comment-${c.id}`)
+    expect(email.headers).toBeUndefined()
+    expect(log()).toEqual([{ kind: 'owner', recipient: 'alice@alice.com', status: 'sent' }])
+  })
+
+  it('sends the owner nothing when that is turned off', async () => {
+    env.MAIL = JSON.stringify({ ...MAIL, ownerAlerts: false })
+    await added({})
+    expect(sent).toEqual([])
+  })
+
+  it('keeps a commenter\'s address out of the comment list', async () => {
+    const c = await added({ notify: true, email: ' bob@example.com ' })
+    expect(watchers()).toEqual([{ thread: c.id, email: 'bob@example.com' }])
+    const res = await worker.fetch(new Request(`${BASE}?post=nov-2026`), env)
+    expect(await res.text()).not.toContain('bob@example.com')
+  })
+
+  it('wants a real address when reply emails are asked for', async () => {
+    expect((await comment({ notify: true, email: 'bob' })).status).toBe(400)
+    expect((await comment({ notify: true })).status).toBe(400)
+    expect(watchers()).toEqual([])
+  })
+
+  it('knows the author by the address the page sends, without keeping it', async () => {
+    const top = await added({ notify: true, email: 'bob@example.com' })
+    sent = []
+    await added({ parent: top.id, email: 'bob@example.com' }, '5.6.7.8')
+    expect(to()).toEqual(['alice@alice.com'])
+    await added({ parent: top.id, name: 'Eve', email: 'eve@example.com' }, '9.9.9.9')
+    expect(watchers()).toEqual([{ thread: top.id, email: 'bob@example.com' }])
+  })
+
+  it('emails everyone in the thread who asked, except the reply\'s author', async () => {
+    const top = await added({ notify: true, email: 'bob@example.com' })
+    await added({ parent: top.id, name: 'Carol', notify: true, email: 'carol@example.com' })
+    sent = []
+    sqlite.exec('DELETE FROM notifications')
+
+    // Dave replies to Carol's reply: it joins Bob's thread.
+    const carolReply = (sqlite.prepare('SELECT id FROM comments WHERE name = ?').get('Carol') as any).id
+    const r = await added({ parent: carolReply, name: 'Dave', body: 'Me too' })
+    expect(to().sort()).toEqual(['alice@alice.com', 'bob@example.com', 'carol@example.com'])
+    const bobs = sent.flat().find((e) => e.to[0] === 'bob@example.com')
+    expect(bobs.subject).toBe('Dave replied on "November & more"')
+    expect(bobs.html).toContain(`#comment-${r.id}`)
+    const token = (sqlite.prepare('SELECT token FROM reply_watchers WHERE email = ?').get('bob@example.com') as any).token
+    expect(bobs.headers['List-Unsubscribe']).toBe(`<https://alice-blog.alice.workers.dev/api/unwatch?t=${token}>`)
+    expect(bobs.headers['List-Unsubscribe-Post']).toBe('List-Unsubscribe=One-Click')
+
+    // Bob answers: Carol hears, Bob does not.
+    sent = []
+    await added({ parent: top.id, notify: true, email: 'BOB@example.com' }, '5.6.7.8')
+    expect(to().sort()).toEqual(['alice@alice.com', 'carol@example.com'])
+    expect(watchers().filter((w) => w.email.toLowerCase() === 'bob@example.com')).toHaveLength(1)
+  })
+
+  it('does not email the owner twice when they reply on the site', async () => {
+    const top = await added({ notify: true, email: 'bob@example.com' })
+    await added({ parent: top.id, name: 'Alice', notify: true, email: 'alice@alice.com' })
+    sent = []
+    await added({ parent: top.id, name: 'Bob', email: 'bob@example.com' }, '5.6.7.8')
+    // Alice is watching and has owner alerts on: one email, the owner's.
+    expect(to().sort()).toEqual(['alice@alice.com'])
+    sent = []
+    // The owner's own reply sends the owner nothing.
+    await added({ parent: top.id, name: 'Alice', email: 'alice@alice.com', notify: true }, '9.9.9.9')
+    expect(to()).toEqual(['bob@example.com'])
+  })
+
+  it('caps reply emails per thread per hour', async () => {
+    const top = await added({ notify: true, email: 'bob@example.com' })
+    for (let i = 0; i < 25; i++) {
+      sqlite
+        .prepare('INSERT INTO reply_watchers (thread_id, email, token, created_at) VALUES (?, ?, ?, ?)')
+        .run(top.id, `w${i}@example.com`, i.toString(16).padStart(32, '0'), Date.now())
+    }
+    sqlite.exec('DELETE FROM notifications')
+    await added({ parent: top.id, name: 'Carol' }, '5.6.7.8')
+    const rows = log().filter((r) => r.kind === 'reply')
+    expect(rows.filter((r) => r.status === 'sent')).toHaveLength(20)
+    expect(rows.filter((r) => r.status === 'skipped')).toHaveLength(6)
+  })
+
+  it('keeps the comment when Resend fails, and writes the failure down', async () => {
+    resend = () => new Response(JSON.stringify({ name: 'daily_quota_exceeded', message: 'quota' }), { status: 429 })
+    const res = await comment({})
+    expect(res.status).toBe(201)
+    expect(await list()).toHaveLength(1)
+    expect(log()).toEqual([{ kind: 'owner', recipient: 'alice@alice.com', status: 'failed' }])
+    globalThis.fetch = (async () => {
+      throw new Error('offline')
+    }) as any
+    expect((await comment({}, '5.6.7.8')).status).toBe(201)
+    expect(log()[1].status).toBe('failed')
+  })
+
+  it('stops reply emails from the link: asks on GET, removes on POST', async () => {
+    await added({ notify: true, email: 'bob@example.com' })
+    const token = (sqlite.prepare('SELECT token FROM reply_watchers').get() as any).token
+    const link = (t: string, init?: RequestInit) => worker.fetch(new Request(`${SITE}/api/unwatch?t=${t}`, init), env)
+    expect(await (await link(token)).text()).toContain('<form method="post">')
+    expect(watchers()).toHaveLength(1)
+    expect(await (await link(token, { method: 'POST', body: 'List-Unsubscribe=One-Click' })).text()).toContain(
+      'No more reply emails',
+    )
+    expect(watchers()).toEqual([])
+    expect((await link('nope')).status).toBe(400)
   })
 })
