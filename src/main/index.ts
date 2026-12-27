@@ -1,9 +1,10 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, protocol, net, session } from 'electron'
+import { app, BrowserWindow, Menu, ipcMain, dialog, shell, safeStorage, protocol, net, session } from 'electron'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { readFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 
+import { contextMenuTemplate } from './contextMenu.js'
 import { Store } from './db/store.js'
 import { Library } from './db/library.js'
 import { MediaQueue } from './media/queue.js'
@@ -501,6 +502,14 @@ function createWindow() {
       }
     })
   }
+  const contents = win.webContents
+  contents.on('context-menu', (_e, params) => {
+    const items = contextMenuTemplate(params, {
+      replace: (word) => contents.replaceMisspelling(word),
+      learn: (word) => contents.session.addWordToSpellCheckerDictionary(word),
+    })
+    if (items.length) Menu.buildFromTemplate(items).popup()
+  })
   win.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url)
     return { action: 'deny' }
