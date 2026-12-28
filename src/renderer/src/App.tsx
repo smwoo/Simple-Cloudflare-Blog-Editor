@@ -44,8 +44,6 @@ export function App() {
   const [showComments, setShowComments] = useState(false)
   const [previewOrigin, setPreviewOrigin] = useState<string | null>(null)
   const [newsletter, setNewsletter] = useState<any>(null)
-  /** Email subscribers when this publish succeeds. Off unless asked for: an email cannot be taken back. */
-  const [notify, setNotify] = useState(false)
   const [sync, setSync] = useState<any>(null)
   /** Bumped when another computer's version replaces the open post, to reload the editor. */
   const [reloads, setReloads] = useState(0)
@@ -86,7 +84,6 @@ export function App() {
   useEffect(() => {
     if (status?.configured) loadNewsletter()
   }, [status, loadNewsletter])
-  useEffect(() => setNotify(false), [current?.slug])
 
   // ---------------------------------------------------------------- sharing
 
@@ -228,7 +225,8 @@ export function App() {
     return next
   }
 
-  const doPublish = async () => {
+  /** With `email`, subscribers are sent the post once it is live. */
+  const doPublish = async (email: boolean) => {
     if (!current) return
     let post = current
     if (!post.frontMatter.title.trim()) {
@@ -246,8 +244,7 @@ export function App() {
     const res = await window.api.publish(post)
     setPublishing(null)
 
-    if (res.ok && notify && canNotify(post.slug)) {
-      setNotify(false)
+    if (res.ok && email && canNotify(post.slug)) {
       setPublishing('Emailing subscribers…')
       const off = window.api.onNewsletterProgress((p) => setPublishing(`Emailing ${p.sent} of ${p.total}…`))
       const sent = await window.api.announcePost(post.slug).finally(off)
@@ -365,6 +362,7 @@ export function App() {
       !newsletter.announced.includes(slug)
     )
   }
+  const publishVerb = current?.frontMatter.draft === false ? 'Update' : 'Publish'
   const groupSuggestions = [
     ...new Set(assets.filter((a) => a.postSlug === current?.slug).map((a) => a.group)),
   ]
@@ -545,18 +543,16 @@ export function App() {
               {!current.frontMatter.draft && <button onClick={() => setShowComments(true)}>Comments</button>}
               <button onClick={togglePreview}>Preview</button>
               {canNotify(current.slug) && (
-                <label className="notify" title="Send subscribers an email with a link to this post">
-                  <input
-                    type="checkbox"
-                    checked={notify}
-                    disabled={!!publishing}
-                    onChange={(e) => setNotify(e.target.checked)}
-                  />
-                  Email {newsletter.subscribers} subscriber{newsletter.subscribers === 1 ? '' : 's'}
-                </label>
+                <button
+                  onClick={() => doPublish(true)}
+                  disabled={!!publishing}
+                  title={`Also emails a link to this post to ${newsletter.subscribers} subscriber${newsletter.subscribers === 1 ? '' : 's'}`}
+                >
+                  {publishVerb} + email
+                </button>
               )}
-              <button className="primary" onClick={doPublish} disabled={!!publishing}>
-                {publishing ?? (current.frontMatter.draft ? 'Publish' : 'Update')}
+              <button className="primary" onClick={() => doPublish(false)} disabled={!!publishing}>
+                {publishing ?? publishVerb}
               </button>
             </div>
           </>

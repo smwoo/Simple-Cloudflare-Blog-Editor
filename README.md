@@ -96,8 +96,8 @@ When it finishes, your blog is live at an address like
   hear about new ones. Emails are sent with a free [Resend](https://resend.com)
   account (up to 100 emails a day). Set it up in **Settings** → **Newsletter**:
   enter your sending address and Resend key, turn on the box under posts, and
-  send yourself a test. When you publish, tick **Email subscribers** beside
-  **Publish**. In the same Settings screen you can write an email to all
+  send yourself a test. To email a post to subscribers, press
+  **Publish + email** instead of **Publish**. In the same Settings screen you can write an email to all
   subscribers and remove addresses. Every email has an unsubscribe link. This
   needs your own web address (see below). See [NEWSLETTER.md](./NEWSLETTER.md)
   for the Resend setup.

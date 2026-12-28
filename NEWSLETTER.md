@@ -1,8 +1,8 @@
 # Newsletter
 
 Visitors leave their email address in a box at the end of each post. When the
-owner publishes, they can tick **Email N subscribers** beside Publish, and every
-subscriber gets one email with a link to the post. Settings → Newsletter also
+owner publishes with **Publish + email** instead of **Publish**, every subscriber
+gets one email with a link to the post. Settings → Newsletter also
 sends an email the owner writes to everyone, lists and edits the subscribers,
 and shows what was sent. Every email has its own unsubscribe link and a
 one-click unsubscribe header, which mail apps show as a button.
