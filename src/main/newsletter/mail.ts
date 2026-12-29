@@ -71,6 +71,8 @@ export interface Content {
   /** A button under the text, e.g. to the new post. */
   link?: string | null
   linkLabel?: string
+  /** The blog's visitor password, shown under the button so readers can get in. */
+  password?: string
 }
 
 const escapeHtml = (s: string) =>
@@ -88,6 +90,7 @@ export function renderEmail(c: Content, to: string, unsubscribeUrl: string): Out
     .split(/\n\s*\n/)
     .filter((p) => p.trim())
   const label = c.linkLabel ?? 'Read it on the blog'
+  const password = c.password?.trim()
 
   const font = 'font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif'
   const html =
@@ -109,6 +112,10 @@ export function renderEmail(c: Content, to: string, unsubscribeUrl: string): Out
         `style="display:inline-block;padding:10px 20px;background:#2563eb;color:#ffffff;` +
         `text-decoration:none;border-radius:8px">${escapeHtml(label)}</a></p>`
       : '') +
+    (password
+      ? `<p style="margin:14px 0 0;font-size:14px;color:#6b7280">Password: ` +
+        `<strong style="color:#1f2328">${escapeHtml(password)}</strong></p>`
+      : '') +
     `</td></tr></table>` +
     `<p style="${font};font-size:12px;color:#6b7280;max-width:560px;margin:16px auto 0">` +
     `You get this because you subscribed to ${escapeHtml(c.blogTitle)}. ` +
@@ -119,6 +126,7 @@ export function renderEmail(c: Content, to: string, unsubscribeUrl: string): Out
     `${c.subject}\n\n` +
     paragraphs.map((p) => p.trim()).join('\n\n') +
     (c.link ? `\n\n${label}: ${c.link}` : '') +
+    (password ? `\n\nPassword: ${password}` : '') +
     `\n\n--\nYou get this because you subscribed to ${c.blogTitle}.\nUnsubscribe: ${unsubscribeUrl}\n`
 
   return {

@@ -190,6 +190,17 @@ describe('the email', () => {
       'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
     })
   })
+
+  it('shows the blog password when there is one', () => {
+    const content = { blogTitle: 'B', subject: 'S', body: 'x', link: 'https://b/posts/x/' }
+    const e = renderEmail({ ...content, password: ' a<b&c ' }, 'a@x.com', 'https://b/u')
+    expect(e.html).toContain('>a&lt;b&amp;c</strong>')
+    expect(e.text).toContain('\n\nPassword: a<b&c\n')
+    for (const password of [undefined, '  ']) {
+      const none = renderEmail({ ...content, password }, 'a@x.com', 'https://b/u')
+      expect(none.html + none.text).not.toContain('Password')
+    }
+  })
 })
 
 describe('sending services', () => {

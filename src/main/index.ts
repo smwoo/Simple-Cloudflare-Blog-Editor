@@ -238,6 +238,8 @@ async function runMailing(make: (db: RestD1) => Promise<Mailing>): Promise<SendR
       body: mailing.body,
       link: mailing.link,
       linkLabel: mailing.post ? 'Read the post' : undefined,
+      // Read now rather than stored with the mailing, so sending the rest later has the current one.
+      password: mailing.post ? config!.sitePassword : undefined,
     }
     return await sendMailing(
       db,

@@ -93,6 +93,9 @@ To set up Resend:
   written, whatever the laptop's clock says.
 - **One email per subscriber**, never a shared `to` list: each carries its own
   unsubscribe link, and nobody sees anyone else's address.
+- **The blog password**, if one is set, is in every new-post email, under the
+  link. It is read when the email is sent and is not stored with the mailing.
+  Emails the owner writes do not include it.
 - **Unsubscribe** is `/api/unsubscribe?t=<token>`. GET only asks, because mail
   scanners open links. POST removes the address. The POST is also the RFC 8058
   one-click target in `List-Unsubscribe` / `List-Unsubscribe-Post`.
